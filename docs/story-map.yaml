@@ -1,0 +1,875 @@
+# Jellyfin Apple Client - User Story Map
+#
+# Canonical source of truth for the story map. The FigJam board
+# (https://www.figma.com/board/O9RYQvOWhHDGYHBH5Ey4xx/Jellyfin-Client-Story-Map)
+# is the thinking surface; this file is what survives into tickets.
+#
+# INTENDED CONSUMER: an agent writing requirements and acceptance criteria.
+# Read `context` first, then `decisions_doc` for anything a task's `ref` points at.
+# `note` fields carry constraints that are NOT optional - they come from resolved
+# architecture decisions, not from preference. `ac_hints` are verification steps the
+# decisions doc explicitly says belong as acceptance criteria rather than as spikes.
+#
+# ID scheme: A<activity>-S<step>-T<task>, stable. Do not renumber on reorder.
+# slice: v1 | later. Only v1 is in scope for the first release.
+
+meta:
+  version: 1
+  generated: 2026-08-19
+  decisions_doc: docs/jellyfin-apple-client-decisions.md
+  board: https://www.figma.com/board/O9RYQvOWhHDGYHBH5Ey4xx/Jellyfin-Client-Story-Map
+  task_counts:
+    v1: 90
+    later: 32
+    total: 122
+
+context:
+  persona: >-
+    Software engineer, Swift and TypeScript primary. Runs a home Jellyfin server on a
+    Dell OptiPlex. Building a UHD Blu-ray rip library with MakeMKV. Watches on iPhone,
+    iPad and Apple TV, both at home and remotely. Sole user of this client in v1.
+  narrative: >-
+    Watch my own library at the best quality my hardware allows, on any of my Apple
+    devices, at home or away, and occasionally with someone else.
+  platforms: [iOS, iPadOS, tvOS]
+  hardware_scope: Apple silicon inside the OS 26 support window
+  explicitly_unsupported: [Intel Macs, Apple TV HD non-4K]
+  server: Jellyfin 12.0 (RC5 as of Aug 2026, migrating as soon as practical)
+  out_of_scope:
+    - Non-Apple platforms
+    - Recommendation and personalization requiring behavioral modeling
+    - Live TV and DVR
+    - Server administration UI
+    - Library management, metadata editing, collection curation
+    - Jellyfin SyncPlay protocol (replaced by SharePlay, see decisions doc section 4)
+  not_client_work:
+    - Server migration to Jellyfin 12.0. Prerequisite, not a client task.
+    - Dolby Vision Profile 7 to 8.1 conversion at rip time. Offline, server-side,
+      before files enter the library. Shapes what the client must handle but is not
+      client work. See decisions doc section 5a.
+  standing_constraints:
+    - The client can be built end to end without any ripped media. Auth, browsing,
+      PlaybackInfo, progress reporting, SharePlay, downloads and search are all
+      independent of Dolby Vision.
+    - AVPlayer is the primary engine for ALL video, including DV Profiles 5 and 8.1.
+      The fallback engine (VLCKit or MPVKit) exists only for lossless audio decode and
+      PGS subtitle rendering. Never for video.
+    - Engine selection happens at PlaybackInfo time from MediaStream metadata, never
+      on playback failure.
+    - >-
+      Authorization uses the modern "Authorization: MediaBrowser ..." header
+      exclusively. 12.0 stops accepting deprecated mechanisms by default.
+  blocking_unknown:
+    id: A1-S3-T01
+    summary: >-
+      How media requests are authenticated under Jellyfin 12.0. If query-parameter
+      api_key is rejected, HLS segment and image requests need the Authorization
+      header, which AVPlayer does not attach natively. Must be resolved before the
+      playback layer is built.
+
+  # READ THIS BEFORE WRITING ANY TICKET. Two items are not settled. Writing
+  # acceptance criteria for them as though they were will produce ACs that assert
+  # the wrong thing. Both are surfaced again as fields on the tasks themselves.
+  unresolved_before_ticketing:
+    - task: A1-S3-T01
+      issue: >-
+        Do not verify this against the RC server and treat the result as the answer.
+        Enforcement of the deprecated authorization mechanisms was temporarily reverted
+        during the 12.0 RC testing phase, while official Jellyfin clients completed
+        their migration. RC5 therefore accepts things 12.0 stable is expected to reject.
+        An agent that tests query-parameter api_key against the running RC and finds it
+        working will conclude the playback layer needs no header injection, and will be
+        wrong. Resolve against 12.0 stable, or against the changelog and source, not
+        against observed RC behaviour.
+      consequence_if_wrong: >-
+        Every HLS manifest, HLS segment and image request breaks on the stable upgrade,
+        and the fix is architectural (AVAssetResourceLoaderDelegate or a loopback proxy),
+        not a config change. It would land after the playback layer is already built.
+    - task: A4-S4-T01
+      issue: >-
+        Offline playback of an "Original" download has no decided engine. The original
+        download path (A4-S2-T01) is a byte-for-byte copy via /Items/{id}/Download, so
+        what lands on device is a Matroska .mkv. AVPlayer cannot open MKV. Online, this
+        is a non-issue because Jellyfin remuxes to fMP4 on the fly, but offline there is
+        no server to do that. This gap is not visible on the story map, and it was not
+        caught in the decisions doc.
+      options: >-
+        Either (a) offline playback of original downloads routes to the fallback engine
+        regardless of audio and subtitle format, which extends the fallback engine
+        beyond the lossless-audio-and-PGS scope the decisions doc set for it, or
+        (b) the download quality picker (A4-S1-T02) stops offering untouched Original
+        for offline use and the labelling says so, or (c) originals are remuxed to fMP4
+        on device at download time. Pick one before writing ACs for A4-S1-T02,
+        A4-S2-T01 or A4-S4-T01, because all three change depending on the answer.
+      affects: [A4-S1-T02, A4-S2-T01, A4-S4-T01]
+
+activities:
+
+  - id: A1
+    title: Get connected
+    steps:
+
+      - id: A1-S1
+        title: Add my server
+        tasks:
+          - id: A1-S1-T01
+            title: "Enter a server URL by hand"
+            slice: v1
+          - id: A1-S1-T02
+            title: "Discover the server on the LAN"
+            slice: v1
+          - id: A1-S1-T03
+            title: "Check reachability and server version"
+            slice: v1
+            note: >-
+              Version check matters: the client ships against the 12.0 API surface and
+              relies on PR #16362, which exists only in 12.x. Warn or refuse on 10.11.x.
+            ref: [section 1a, section 5a]
+          - id: A1-S1-T04
+            title: "Trust self-signed or reverse-proxy TLS"
+            slice: v1
+            note: Remote access is DIY. No relay or account-brokered connection exists.
+          - id: A1-S1-T05
+            title: "Store server config in the Keychain"
+            slice: v1
+          - id: A1-S1-T06
+            title: "Save and switch between multiple servers"
+            slice: later
+
+      - id: A1-S2
+        title: Sign in
+        tasks:
+          - id: A1-S2-T01
+            title: "Sign in with username and password"
+            slice: v1
+            note: >-
+              POST /Users/AuthenticateByName sending the Pw field (plaintext), NOT the
+              legacy Password SHA1 field. DeviceId must be sent on this request.
+            ref: [section 3]
+          - id: A1-S2-T02
+            title: "Quick Connect sign-in"
+            slice: v1
+            platforms: [tvOS]
+            note: >-
+              POST /QuickConnect/Initiate. Password entry with a remote is a poor
+              experience, which is the entire reason this is in v1 rather than later.
+            ref: [section 3]
+          - id: A1-S2-T03
+            title: "Generate and persist a stable DeviceId"
+            slice: v1
+            note: Must survive app reinstall behaviour consistently; sessions key off it.
+          - id: A1-S2-T04
+            title: "Send the MediaBrowser auth header on every request"
+            slice: v1
+            note: >-
+              Authorization: MediaBrowser Client="...", Device="...", DeviceId="...",
+              Version="...", Token="...". Modern header exclusively.
+            ref: [section 3]
+          - id: A1-S2-T05
+            title: "Restore the session on launch from the Keychain"
+            slice: v1
+          - id: A1-S2-T06
+            title: "Recover from an expired or revoked token"
+            slice: v1
+          - id: A1-S2-T07
+            title: "Switch between multiple users"
+            slice: later
+          - id: A1-S2-T08
+            title: "Unlock with Face ID or Touch ID"
+            slice: later
+
+      - id: A1-S3
+        title: Stay reachable away from home
+        tasks:
+          - id: A1-S3-T01
+            title: "SPIKE: how are media requests authenticated under 12.0?"
+            slice: v1
+            kind: spike
+            blocking: true
+            note: >-
+              Clients conventionally append api_key= as a query parameter on URLs fetched
+              by components that cannot carry custom headers: image URLs, HLS manifest
+              URLs, HLS segment URLs. 12.0 stops accepting deprecated authorization
+              mechanisms by default. Determine whether query-parameter api_key is among
+              them. Candidate resolutions, in preference order: query-parameter token if
+              still permitted; AVAssetResourceLoaderDelegate to intercept and re-issue
+              with headers; local loopback HTTP proxy that injects headers.
+              CAUTION: enforcement was temporarily reverted during RC testing while
+              official clients migrated. RC5 behaviour does not predict 12.0 stable
+              behaviour. Do not infer one from the other.
+            blocks: [A3-S1, A3-S2, A3-S3, A3-S4, A3-S5, A3-S6]
+            ref: [section 3b, open question 10]
+            agent_warning: >-
+              Do NOT resolve this by testing against the running RC server. Enforcement
+              was temporarily reverted during RC testing while official clients migrated,
+              so RC5 accepts what stable is expected to reject. A green result from the
+              RC is not evidence. See context.unresolved_before_ticketing.
+          - id: A1-S3-T02
+            title: "Generate the API client from the running server openapi.json"
+            slice: v1
+            note: >-
+              Source of truth is the running server's /api-docs/openapi.json, NOT the
+              published stable spec, to guarantee version match. Do not hand-author DTOs;
+              BaseItemDto alone makes that impractical.
+            ref: [section 3]
+          - id: A1-S3-T03
+            title: "Reach the server over a reverse proxy or Tailscale, no relay"
+            slice: v1
+          - id: A1-S3-T04
+            title: "Show connection state: local, remote, offline"
+            slice: v1
+          - id: A1-S3-T05
+            title: "Auto-switch between local and remote URLs"
+            slice: later
+
+  - id: A2
+    title: Find something to watch
+    steps:
+
+      - id: A2-S1
+        title: Browse my library
+        tasks:
+          - id: A2-S1-T01
+            title: "Home screen with library rows"
+            slice: v1
+          - id: A2-S1-T02
+            title: "Poster grid using /Items/{id}/Images/Primary"
+            slice: v1
+            note: >-
+              Image URL authentication depends on the outcome of A1-S3-T01. If query
+              tokens are rejected, image loading needs the Authorization header too.
+            depends_on: [A1-S3-T01]
+          - id: A2-S1-T03
+            title: "Lazy-load and paginate a large library"
+            slice: v1
+            note: Browse via GET /Items.
+          - id: A2-S1-T04
+            title: "Cache artwork on device"
+            slice: v1
+          - id: A2-S1-T05
+            title: "Focus-engine navigation"
+            slice: v1
+            platforms: [tvOS]
+          - id: A2-S1-T06
+            title: "Hero billboard with an autoplaying trailer"
+            slice: later
+          - id: A2-S1-T07
+            title: "Focus and hover tile preview"
+            slice: later
+
+      - id: A2-S2
+        title: Pick up where I left off
+        tasks:
+          - id: A2-S2-T01
+            title: "Continue Watching row from server resume points"
+            slice: v1
+            note: Depends on progress reporting (A3-S6-T01) actually working.
+            depends_on: [A3-S6-T01]
+          - id: A2-S2-T02
+            title: "Next up across a season boundary"
+            slice: v1
+          - id: A2-S2-T03
+            title: "Dedupe repeat entries for one series"
+            slice: v1
+          - id: A2-S2-T04
+            title: "Drop series I abandoned"
+            slice: v1
+            note: >-
+              Needs a defined abandonment heuristic. This is a product decision the AC
+              must pin down, not leave implicit.
+          - id: A2-S2-T05
+            title: "Hand off a session from another of my devices"
+            slice: v1
+            note: >-
+              Receiving half of Handoff. The sending half is A3-S5-T02. Two mechanisms are
+              in scope per the feature table: NSUserActivity Handoff and server-side
+              resume points.
+            related: [A3-S5-T02]
+          - id: A2-S2-T06
+            title: "Pin or remove Continue Watching entries by hand"
+            slice: later
+          - id: A2-S2-T07
+            title: "Continue Watching widget on the Home Screen and lock screen"
+            slice: later
+            tech: WidgetKit
+
+      - id: A2-S3
+        title: Search for something
+        tasks:
+          - id: A2-S3-T01
+            title: "Results appear incrementally as I type"
+            slice: v1
+          - id: A2-S3-T02
+            title: "Search titles"
+            slice: v1
+          - id: A2-S3-T03
+            title: "Search by person: actor, director"
+            slice: v1
+          - id: A2-S3-T04
+            title: "Search by genre"
+            slice: v1
+          - id: A2-S3-T05
+            title: "Tolerate typos"
+            slice: v1
+            note: >-
+              Server-side search does not do this well. AC should state whether tolerance
+              is client-side over a fetched index or a server query strategy.
+          - id: A2-S3-T06
+            title: "Voice search"
+            slice: later
+            platforms: [tvOS]
+          - id: A2-S3-T07
+            title: "Recent searches"
+            slice: later
+          - id: A2-S3-T08
+            title: "App Intents so Siri is a first-class way into the library"
+            slice: later
+            tech: App Intents
+            note: >-
+              Spans discovery and playback. Mapped under search because that is where the
+              user intent starts, but implementation will touch A3-S1.
+            related: [A3-S1]
+          - id: A2-S3-T09
+            title: "Index the library for Spotlight so titles surface in system search"
+            slice: later
+            tech: Core Spotlight
+
+      - id: A2-S4
+        title: Decide what to watch
+        tasks:
+          - id: A2-S4-T01
+            title: "Item detail: synopsis, cast, runtime, artwork"
+            slice: v1
+          - id: A2-S4-T02
+            title: "Season and episode list for a series"
+            slice: v1
+          - id: A2-S4-T03
+            title: "Badge what is available: DV, HDR10, Atmos, lossless"
+            slice: v1
+            note: >-
+              Derived from MediaStream metadata, which the client already has at browse
+              time. Same metadata drives engine selection in A3-S1-T06.
+          - id: A2-S4-T04
+            title: "Mark watched or unwatched, favourite"
+            slice: v1
+          - id: A2-S4-T05
+            title: "Related titles and more like this"
+            slice: later
+
+  - id: A3
+    title: Watch it
+    steps:
+
+      - id: A3-S1
+        title: Start playback
+        tasks:
+          - id: A3-S1-T01
+            title: "Request PlaybackInfo with a DeviceProfile"
+            slice: v1
+            note: >-
+              POST /Items/{id}/PlaybackInfo. Server responds with the direct-play, remux
+              or transcode decision. The profile must be honest about what the current
+              configuration can handle, because engine selection falls out of it.
+            ref: [section 3, section 6]
+          - id: A3-S1-T02
+            title: "Declare DOVI in the requested video range types"
+            slice: v1
+            risk: high
+            note: >-
+              HARD REQUIREMENT, not an optimization. The server guard added in PR #16362
+              is state.GetRequestedRangeTypes(state.VideoStream.Codec).Contains("DOVI").
+              The spec-compliant dvh1 variant is emitted ONLY for clients that explicitly
+              declare DOVI support. A client that fails to declare it causes the server to
+              reject copy and silently transcode Profile 5 to 4K SDR. Not an error, not
+              green-and-purple: a silent quality downgrade. Single highest-consequence
+              line in the whole profile.
+            ref: [section 3, section 5a]
+          - id: A3-S1-T03
+            title: "Resolve the profile from device capability plus session mode"
+            slice: v1
+            note: >-
+              resolveProfile(deviceCapabilities, sessionMode) -> DeviceProfile, as a PURE
+              function. sessionMode .solo advertises full hardware capability (DV 8.1,
+              TrueHD and DTS-HD MA via fallback engine, PGS). sessionMode .shared
+              advertises the AVPlayer-safe subset (fMP4, DV 8.1, E-AC-3 JOC, text
+              subtitles). Video is IDENTICAL in both modes after the library conversion;
+              only audio and subtitles differ. Keep it pure so capability intersection
+              across participants can be added later without restructuring.
+            ref: [section 6, open question 5]
+          - id: A3-S1-T04
+            title: "Play the HLS master.m3u8 or the direct file"
+            slice: v1
+            depends_on: [A1-S3-T01]
+          - id: A3-S1-T05
+            title: "Send all video to AVPlayer"
+            slice: v1
+            note: >-
+              All video, including DV Profiles 5 and 8.1. AVPlayer gets SharePlay
+              coordination, AirPlay, PiP, native Dolby Vision and Now Playing for free.
+          - id: A3-S1-T06
+            title: "Use the fallback engine only for lossless audio or PGS subtitles"
+            slice: v1
+            note: >-
+              VLCKit or MPVKit. Never for video. Selection happens at PlaybackInfo time
+              from MediaStream metadata, NOT on playback failure. Issue #16179 is fixed
+              upstream, so Profile 5 does not need the fallback engine.
+            ref: [section 5b, section 5a]
+          - id: A3-S1-T07
+            title: "Loading, buffering and error states"
+            slice: v1
+          - id: A3-S1-T08
+            title: "Recover gracefully when playback fails"
+            slice: later
+
+      - id: A3-S2
+        title: Get the best picture
+        tasks:
+          - id: A3-S2-T01
+            title: "Direct play HEVC Main 10 with DV Profile 8.1"
+            slice: v1
+            note: >-
+              The library target. Three claims must agree and AVPlayer cross-checks them:
+              sample entry hvc1 (NOT dvh1), DV box dvvC present, manifest CODECS hvc1...,
+              manifest SUPPLEMENTAL-CODECS dvh1.08.XX/db1p. Tagging dvh1 would deny the
+              HDR10 fallback that makes 8.1 worth having.
+            ac_hints:
+              - >-
+                Verify against the server's ffmpeg log that -strict unofficial (-strict -2)
+                is emitted, otherwise the dvvC box is silently dropped and the output is
+                HDR10 with extra bytes. Swiftfin issue #1852 is this bug; our profile must
+                trigger it correctly.
+            ref: [section 8a]
+          - id: A3-S2-T02
+            title: "Direct play DV Profile 5 via the dvh1 variant"
+            slice: v1
+            note: >-
+              Opposite signalling from 8.1: sample entry dvh1, manifest CODECS dvh1/dvhe,
+              DV box dvcC. Profile 5 has NO safety net. Its picture is IPT-PQc2, not
+              YCbCr, and there is no HDR10 base layer, so wrong signalling produces
+              green-and-purple garbage rather than a graceful downgrade. Arrives naturally
+              with streaming-sourced content, which is why it is in v1 even though the
+              library target is 8.1.
+            depends_on: [A3-S1-T02]
+            ref: [section 5a, section 8a]
+          - id: A3-S2-T03
+            title: "HDR10, HDR10+ and HLG"
+            slice: v1
+          - id: A3-S2-T04
+            title: "SDR H.264 and everything else"
+            slice: v1
+          - id: A3-S2-T05
+            title: "Confirm direct play in the server log, not a silent SDR transcode"
+            slice: v1
+            note: >-
+              Since 10.11 the reported field problem is DV being stripped too aggressively.
+              Devices genuinely capable of a profile receive HDR10 because their profile
+              under-reports capability. A profile that under-reports produces a silent
+              quality downgrade with NO error surfaced anywhere.
+            ac_hints:
+              - >-
+                Confirm via the server playback log that solo mode reports direct play,
+                not remux and not transcode.
+              - >-
+                Confirm the DynamicHdrMetadataRemovalPlan is not triggered in solo mode
+                (no hevc_metadata=remove_dovi=1, no dovi_rpu=strip=1).
+            ref: [section 8, finding 2]
+          - id: A3-S2-T06
+            title: "Adaptive bitrate mid-stream"
+            slice: later
+            note: >-
+              Priority should rise if watch parties matter in practice. The realistic
+              watch-party failure is participant bandwidth, not decode capability. A
+              device can decode 4K HEVC perfectly and still stall on a 60-80 Mbps UHD
+              remux over cellular or weak wifi. ABR addresses the failure mode that will
+              actually occur.
+            ref: [section 5c]
+          - id: A3-S2-T07
+            title: "Why is this transcoding? transparency panel"
+            slice: later
+            note: Noted in the decisions doc as a genuine gap no client fills well.
+
+      - id: A3-S3
+        title: Get the best sound
+        tasks:
+          - id: A3-S3-T01
+            title: "E-AC-3 JOC with Atmos objects through AVPlayer"
+            slice: v1
+            note: Lossy, but Atmos objects are preserved. The v1 default.
+            ac_hints:
+              - >-
+                Verify jellyfin-ffmpeg issue #584 on the running build: copying E-AC-3 JOC
+                into fMP4 reportedly omits Atmos signalling in the dec3 box
+                (complexity_index_type_a = 0), causing AVFoundation to render multichannel
+                without Atmos. A June 2025 ffmpeg change reportedly fixed this for
+                MKV to fMP4 HLS on iOS. Confirm rather than assume.
+            ref: [section 5b]
+          - id: A3-S3-T02
+            title: "Software-decode TrueHD and DTS-HD MA to multichannel LPCM"
+            slice: v1
+            note: >-
+              tvOS exposes NO bitstream passthrough for TrueHD or DTS-HD MA. Passthrough
+              is not an option. A software decoder in the fallback engine decodes locally
+              and outputs multichannel LPCM, bit-accurate up to 7.1 at 48 kHz. Effectively
+              all commercial TrueHD and DTS-HD MA tracks are mastered at 48 kHz, so this
+              is lossless in practice. Infuse does exactly this. The tradeoff is lossless
+              channels vs Atmos objects, NOT lossless vs lossy.
+            ac_hints:
+              - >-
+                Re-check current Apple documentation on tvOS 26 audio passthrough scope.
+                Contemporary community reading was that it covers lossy Atmos only, not
+                TrueHD or DTS:X, but that was beta-period speculation and tvOS 26 has
+                since shipped.
+            ref: [section 5b]
+          - id: A3-S3-T03
+            title: "Setting: lossless channels or Atmos objects"
+            slice: v1
+            note: >-
+              Neither path dominates, which is why this is a user setting rather than a
+              fixed policy. Some content is better served by Atmos objects, some by
+              lossless channels.
+            ref: [section 5b, open question 8]
+          - id: A3-S3-T04
+            title: "Pick an audio track by language"
+            slice: v1
+          - id: A3-S3-T05
+            title: "Per-title audio preference override"
+            slice: later
+            note: The natural second half of A3-S3-T03. v1 ships a global default.
+          - id: A3-S3-T06
+            title: "Volume normalisation and dialogue boost"
+            slice: later
+
+      - id: A3-S4
+        title: Control playback
+        tasks:
+          - id: A3-S4-T01
+            title: "Play, pause, seek and scrub"
+            slice: v1
+          - id: A3-S4-T02
+            title: "Siri Remote gestures"
+            slice: v1
+            platforms: [tvOS]
+          - id: A3-S4-T03
+            title: "Now Playing, lock screen and Control Center"
+            slice: v1
+            note: >-
+              Comes free with AVPlayerViewController. This card exists to make explicit
+              that the AVPlayer path costs nothing here, in contrast to A3-S4-T07.
+          - id: A3-S4-T04
+            title: "Picture in Picture"
+            slice: v1
+            platforms: [iOS, iPadOS]
+          - id: A3-S4-T05
+            title: "Pick a subtitle track from the text tracks"
+            slice: v1
+            note: >-
+              AVPlayer supports WebVTT, TTML/IMSC and CEA-608/708 only. Never burn in
+              subtitles: it forces a full 4K video transcode.
+          - id: A3-S4-T06
+            title: "Render PGS bitmap subtitles in the fallback engine"
+            slice: v1
+            note: PGS is bitmap and AVPlayer cannot render it. Fallback engine only.
+          - id: A3-S4-T07
+            title: "Wire Now Playing info and remote command centre by hand in the fallback engine"
+            slice: v1
+            note: >-
+              The fallback engine costs manual AirPlay, PiP and Now Playing work. This is
+              real engineering, not configuration, and it is invoked whenever the user has
+              chosen lossless audio or is watching a PGS-subtitled title.
+            related: [A3-S3-T02, A3-S4-T06]
+            ref: [section 5b]
+          - id: A3-S4-T08
+            title: "Trickplay thumbnail scrubbing"
+            slice: later
+          - id: A3-S4-T09
+            title: "Chapter list"
+            slice: later
+
+      - id: A3-S5
+        title: Send it to another screen
+        tasks:
+          - id: A3-S5-T01
+            title: "AirPlay by URL handoff to the Apple TV"
+            slice: v1
+            note: >-
+              The Apple TV is hardwired on the same LAN as the server, so URL-handoff
+              AirPlay works. Chromecast is out of scope for an Apple-only v1.
+            ref: [open question 4]
+          - id: A3-S5-T02
+            title: "Hand the session off to another of my devices"
+            slice: v1
+            note: Sending half of Handoff. Receiving half is A2-S2-T05.
+            related: [A2-S2-T05]
+          - id: A3-S5-T03
+            title: "AirPlay when the target cannot reach the server"
+            slice: later
+            note: Only relevant if scope broadens beyond this user's network.
+
+      - id: A3-S6
+        title: Finish and keep going
+        tasks:
+          - id: A3-S6-T01
+            title: "Report Playing, Progress every 10s, and Stopped"
+            slice: v1
+            note: >-
+              /Sessions/Playing, /Sessions/Playing/Progress at roughly 10s intervals,
+              /Sessions/Playing/Stopped. REQUIRED for resume to function at all. Every
+              Continue Watching behaviour in A2-S2 sits on top of this.
+            ref: [section 3]
+          - id: A3-S6-T02
+            title: "Subscribe to /socket for live session events"
+            slice: v1
+          - id: A3-S6-T03
+            title: "Credits-aware countdown that shrinks to the corner"
+            slice: v1
+          - id: A3-S6-T04
+            title: "Autoplay the next episode"
+            slice: v1
+          - id: A3-S6-T05
+            title: "Skip intro and skip credits from markers"
+            slice: later
+          - id: A3-S6-T06
+            title: "Remote-control this session from another device"
+            slice: later
+            note: The WebSocket /socket connection already carries remote control events.
+
+  - id: A4
+    title: Watch it offline
+    steps:
+
+      - id: A4-S1
+        title: Choose what to download
+        tasks:
+          - id: A4-S1-T01
+            title: "Download from an item or an episode"
+            slice: v1
+          - id: A4-S1-T02
+            title: "Quality picker labelled by size and what is preserved, not by bitrate"
+            slice: v1
+            note: >-
+              The ladder should express what the user cares about: approximate file size
+              and what survives. "Original (58 GB, Dolby Vision + TrueHD)" is more useful
+              than "80 Mbps". Range runs from a reduced-bitrate variant up to the
+              untouched original.
+            ref: [section 3a, open question 3]
+          - id: A4-S1-T03
+            title: "Compute the profile diff at selection time"
+            slice: v1
+            note: The client already knows both profiles at selection time, so the diff is free.
+          - id: A4-S1-T04
+            title: "Download a whole season in one action"
+            slice: later
+
+      - id: A4-S2
+        title: Get it onto the device
+        tasks:
+          - id: A4-S2-T01
+            title: "Original file via /Items/{id}/Download"
+            slice: v1
+            note: >-
+              Byte-for-byte file copy. No server-side cost. Can be 60GB+ for a UHD remux.
+              This path has none of the failure modes below.
+          - id: A4-S2-T02
+            title: "Reduced-bitrate download via a server-side transcode"
+            slice: v1
+            risk: high
+            note: >-
+              This is a scope increase, NOT a variation on the original-file download, and
+              it carries the majority of the download feature's engineering risk. Map and
+              ticket it separately. A server-side transcode is held alive for the duration.
+              A 4K transcode on the OptiPlex for a download costs the same as one for
+              playback, so server load becomes user-triggered in a way it otherwise is not.
+            ref: [section 3a]
+          - id: A4-S2-T03
+            title: "Background URLSession that survives termination"
+            slice: v1
+            note: >-
+              The transcode may outlive the app session. The download must survive
+              backgrounding AND app termination. URLSession background configuration.
+            depends_on: [A4-S2-T02]
+          - id: A4-S2-T04
+            title: "Handle a transcode that fails or is reaped mid-download"
+            slice: v1
+            note: A failure mode the original-file path simply does not have.
+            depends_on: [A4-S2-T02]
+          - id: A4-S2-T05
+            title: "Progress across both the transcode and the transfer phase"
+            slice: v1
+            note: >-
+              Two server-side phases that do not map cleanly onto one progress bar. The AC
+              should decide what the user actually sees during phase one.
+            depends_on: [A4-S2-T02]
+          - id: A4-S2-T06
+            title: "Pause, resume and cancel"
+            slice: v1
+          - id: A4-S2-T07
+            title: "Retry a failed download automatically"
+            slice: later
+          - id: A4-S2-T08
+            title: "Live Activity tracking download progress"
+            slice: later
+            tech: ActivityKit
+
+      - id: A4-S3
+        title: Keep downloads current
+        tasks:
+          - id: A4-S3-T01
+            title: "Auto-fetch the next episode"
+            slice: v1
+          - id: A4-S3-T02
+            title: "Auto-delete watched downloads"
+            slice: v1
+          - id: A4-S3-T03
+            title: "Background download queue"
+            slice: v1
+          - id: A4-S3-T04
+            title: "Wi-Fi only and cellular policy"
+            slice: later
+          - id: A4-S3-T05
+            title: "Schedule downloads overnight"
+            slice: later
+
+      - id: A4-S4
+        title: Watch and manage offline
+        tasks:
+          - id: A4-S4-T01
+            title: "Play a download with no server reachable"
+            slice: v1
+            note: >-
+              Must work with the server entirely unreachable, not merely slow.
+            open_question: >-
+              UNDECIDED, and it blocks meaningful ACs here. An Original download is a
+              byte-for-byte .mkv and AVPlayer cannot open Matroska. Online this never
+              surfaces because the server remuxes to fMP4 on the fly; offline there is no
+              server. Nothing in the decisions doc resolves this. Do not write ACs that
+              assume AVPlayer plays offline originals. See
+              context.unresolved_before_ticketing for the three candidate resolutions.
+            affects: [A4-S1-T02, A4-S2-T01]
+          - id: A4-S4-T02
+            title: "Queue progress reports and sync on reconnect"
+            slice: v1
+            related: [A3-S6-T01]
+          - id: A4-S4-T03
+            title: "Downloads screen showing storage used"
+            slice: v1
+          - id: A4-S4-T04
+            title: "Delete a download to free space"
+            slice: v1
+          - id: A4-S4-T05
+            title: "Storage budget with automatic eviction"
+            slice: later
+
+  - id: A5
+    title: Watch it with someone else
+    steps:
+
+      - id: A5-S1
+        title: Start a watch party
+        tasks:
+          - id: A5-S1-T01
+            title: "Start SharePlay from item detail or from playback"
+            slice: v1
+            note: >-
+              SharePlay replaces Jellyfin SyncPlay entirely in v1. Accepted losses: no
+              cross-platform watch parties (all participants need this app on Apple
+              hardware in a FaceTime or Messages session), and the server has no knowledge
+              of the group session. SharePlay's "each participant needs their own access
+              to the content" constraint costs nothing, because SyncPlay already required
+              every participant to be a user on the same server.
+            ref: [section 4]
+          - id: A5-S1-T02
+            title: "Attach AVPlayerPlaybackCoordinator with the Jellyfin ItemId as identifier"
+            slice: v1
+            note: Attach with identifierFor(_ playerItem:) returning the Jellyfin ItemId.
+            ref: [section 4]
+          - id: A5-S1-T03
+            title: "Join a party someone else started"
+            slice: v1
+          - id: A5-S1-T04
+            title: "SyncPlay fallback for non-Apple participants"
+            slice: later
+            note: >-
+              If scope broadens, add SyncPlay ALONGSIDE SharePlay, not as a replacement.
+            ref: [section 4]
+
+      - id: A5-S2
+        title: Stay in sync
+        tasks:
+          - id: A5-S2-T01
+            title: "Rate and time coordination, suspension on buffer or seek"
+            slice: v1
+            note: >-
+              AVPlayerPlaybackCoordinator handles rate and time coordination, suspension
+              during buffering and seeking, and participant catch-up automatically. This
+              is the reason SyncPlay was dropped: it would require a hand-written
+              ping/offset protocol.
+          - id: A5-S2-T02
+            title: "Resolve the shared, always AVPlayer-safe profile"
+            slice: v1
+            note: >-
+              Because the shared profile is always AVPlayer-compatible,
+              AVDelegatingPlaybackCoordinatorDelegate is NOT implemented in v1. This
+              removes a whole code path and keeps AirPlay and PiP working during parties.
+            ref: [section 6]
+          - id: A5-S2-T03
+            title: "Solo to shared handover: capture position and track selection first"
+            slice: v1
+            note: >-
+              Only required when the solo session is on the FALLBACK engine, i.e. lossless
+              audio or PGS subtitles are selected. If solo playback is already on AVPlayer,
+              no transition is needed at all: attach the coordinator in place. Sequence is
+              capture, tear down fallback, re-resolve profile with sessionMode .shared,
+              request new PlaybackInfo, seek, then attach.
+            ref: [section 6]
+          - id: A5-S2-T04
+            title: "Map tracks by language and characteristic, never by index"
+            slice: v1
+            note: >-
+              Map by language and characteristic (e.g. .forcedNarrative). The shared
+              variant has fewer streams and indices will NOT survive the remux.
+            depends_on: [A5-S2-T03]
+            ref: [section 6]
+          - id: A5-S2-T05
+            title: "Seek to the captured position before attaching the coordinator"
+            slice: v1
+            note: >-
+              Order matters. Attaching first causes the coordinator to observe a rate
+              change at position zero and broadcast it to every participant.
+            depends_on: [A5-S2-T03]
+            ref: [section 6]
+          - id: A5-S2-T06
+            title: "Delegating coordinator so lossless survives a party"
+            slice: later
+            note: >-
+              AVDelegatingPlaybackCoordinatorDelegate. Add only if the shared-mode audio
+              downgrade proves unacceptable in practice.
+
+      - id: A5-S3
+        title: Know what changes
+        tasks:
+          - id: A5-S3-T01
+            title: "Name the actual delta, not a vague compatibility message"
+            slice: v1
+            note: >-
+              Both profiles are resolved at that moment, so the diff is free to compute.
+              Good: "Watch party will restart this with Dolby Digital+ audio instead of
+              TrueHD." Bad: "Starting a watch party will use a compatible format."
+            ref: [section 6]
+          - id: A5-S3-T02
+            title: "Show nothing when the two profiles are identical"
+            slice: v1
+            note: >-
+              Video is identical in both modes after the library conversion, so for most
+              titles there is no delta and no message should appear.
+          - id: A5-S3-T03
+            title: "Text subtitles only in a party, never burn in"
+            slice: v1
+            note: >-
+              Accepted loss: forced-narrative subs are unavailable on PGS-only titles
+              during watch parties. Burning in forces a full 4K transcode.
+            ref: [open question 6]
+          - id: A5-S3-T04
+            title: "Adaptive bitrate for weak participant bandwidth"
+            slice: later
+            related: [A3-S2-T06]
+            ref: [section 5c]
