@@ -14,8 +14,8 @@
 # slice: v1 | later. Only v1 is in scope for the first release.
 
 meta:
-  version: 1
-  generated: 2026-08-19
+  version: 2
+  generated: 2026-08-20
   decisions_doc: docs/jellyfin-apple-client-decisions.md
   board: https://www.figma.com/board/O9RYQvOWhHDGYHBH5Ey4xx/Jellyfin-Client-Story-Map
   task_counts:
@@ -51,9 +51,10 @@ context:
     - The client can be built end to end without any ripped media. Auth, browsing,
       PlaybackInfo, progress reporting, SharePlay, downloads and search are all
       independent of Dolby Vision.
-    - AVPlayer is the primary engine for ALL video, including DV Profiles 5 and 8.1.
-      The fallback engine (VLCKit or MPVKit) exists only for lossless audio decode and
-      PGS subtitle rendering. Never for video.
+    - AVPlayer is the primary engine for ALL online video, including DV Profiles 5 and
+      8.1. The fallback engine (VLCKit or MPVKit) exists for lossless audio decode, PGS
+      subtitle rendering, and offline playback of "Original" downloads. Never for online
+      video. See decisions doc section 5d.
     - Engine selection happens at PlaybackInfo time from MediaStream metadata, never
       on playback failure.
     - >-
@@ -67,9 +68,9 @@ context:
       header, which AVPlayer does not attach natively. Must be resolved before the
       playback layer is built.
 
-  # READ THIS BEFORE WRITING ANY TICKET. Two items are not settled. Writing
-  # acceptance criteria for them as though they were will produce ACs that assert
-  # the wrong thing. Both are surfaced again as fields on the tasks themselves.
+  # READ THIS BEFORE WRITING ANY TICKET. One item is not settled. Writing
+  # acceptance criteria for it as though it were will produce ACs that assert
+  # the wrong thing. It is surfaced again as a field on the task itself.
   unresolved_before_ticketing:
     - task: A1-S3-T01
       issue: >-
@@ -85,23 +86,6 @@ context:
         Every HLS manifest, HLS segment and image request breaks on the stable upgrade,
         and the fix is architectural (AVAssetResourceLoaderDelegate or a loopback proxy),
         not a config change. It would land after the playback layer is already built.
-    - task: A4-S4-T01
-      issue: >-
-        Offline playback of an "Original" download has no decided engine. The original
-        download path (A4-S2-T01) is a byte-for-byte copy via /Items/{id}/Download, so
-        what lands on device is a Matroska .mkv. AVPlayer cannot open MKV. Online, this
-        is a non-issue because Jellyfin remuxes to fMP4 on the fly, but offline there is
-        no server to do that. This gap is not visible on the story map, and it was not
-        caught in the decisions doc.
-      options: >-
-        Either (a) offline playback of original downloads routes to the fallback engine
-        regardless of audio and subtitle format, which extends the fallback engine
-        beyond the lossless-audio-and-PGS scope the decisions doc set for it, or
-        (b) the download quality picker (A4-S1-T02) stops offering untouched Original
-        for offline use and the labelling says so, or (c) originals are remuxed to fMP4
-        on device at download time. Pick one before writing ACs for A4-S1-T02,
-        A4-S2-T01 or A4-S4-T01, because all three change depending on the answer.
-      affects: [A4-S1-T02, A4-S2-T01, A4-S4-T01]
 
 activities:
 
@@ -650,8 +634,11 @@ activities:
               The ladder should express what the user cares about: approximate file size
               and what survives. "Original (58 GB, Dolby Vision + TrueHD)" is more useful
               than "80 Mbps". Range runs from a reduced-bitrate variant up to the
-              untouched original.
-            ref: [section 3a, open question 3]
+              untouched original. Original is a Matroska file and plays offline through
+              the FALLBACK engine, not AVPlayer (section 5d), so the picker must say so:
+              choosing Original trades AirPlay, PiP and native Dolby Vision for offline
+              playback of that download.
+            ref: [section 3a, section 5d, open question 3, open question 11]
           - id: A4-S1-T03
             title: "Compute the profile diff at selection time"
             slice: v1
@@ -668,7 +655,11 @@ activities:
             slice: v1
             note: >-
               Byte-for-byte file copy. No server-side cost. Can be 60GB+ for a UHD remux.
-              This path has none of the failure modes below.
+              This path has none of the failure modes below. What lands on device is a
+              Matroska .mkv, so the download record must persist container, video codec
+              and DV profile, audio codecs and subtitle formats — offline engine
+              selection has no PlaybackInfo call to derive from. See section 5d.
+            ref: [section 3a, section 5d]
           - id: A4-S2-T02
             title: "Reduced-bitrate download via a server-side transcode"
             slice: v1
@@ -736,15 +727,16 @@ activities:
             title: "Play a download with no server reachable"
             slice: v1
             note: >-
-              Must work with the server entirely unreachable, not merely slow.
-            open_question: >-
-              UNDECIDED, and it blocks meaningful ACs here. An Original download is a
-              byte-for-byte .mkv and AVPlayer cannot open Matroska. Online this never
-              surfaces because the server remuxes to fMP4 on the fly; offline there is no
-              server. Nothing in the decisions doc resolves this. Do not write ACs that
-              assume AVPlayer plays offline originals. See
-              context.unresolved_before_ticketing for the three candidate resolutions.
-            affects: [A4-S1-T02, A4-S2-T01]
+              Must work with the server entirely unreachable, not merely slow. RESOLVED:
+              an Original download is a byte-for-byte .mkv and AVPlayer cannot open
+              Matroska, so offline playback of an Original routes to the FALLBACK engine
+              regardless of its audio and subtitle formats. Reduced-bitrate downloads are
+              server-transcoded to the client's own profile and play on AVPlayer offline.
+              Engine selection offline comes from the download's persisted metadata, not
+              from PlaybackInfo. Accepted losses on offline originals: no native Dolby
+              Vision, no AirPlay, no PiP, and Now Playing wired by hand (A3-S4-T07).
+            related: [A4-S1-T02, A4-S2-T01, A3-S4-T07]
+            ref: [section 5d, open question 11]
           - id: A4-S4-T02
             title: "Queue progress reports and sync on reconnect"
             slice: v1
