@@ -254,9 +254,10 @@ Of the four original failure layers, the video layer is resolved by 5a. Three re
 
 ### Engine decision
 
-**AVPlayer is the primary engine for all video, including DV Profiles 5 and 8.1.** A secondary engine (VLCKit or MPVKit) exists **only for lossless audio playback and PGS subtitle rendering** — never for video. (Issue #16179 is fixed upstream, so P5 does not require the fallback engine; see §5a.)
+**AVPlayer is the primary engine for all online video, including DV Profiles 5 and 8.1.** A secondary engine (VLCKit or MPVKit) exists for lossless audio playback, PGS subtitle rendering, **and offline playback of "Original" downloads** — never for online video. (Issue #16179 is fixed upstream, so P5 does not require the fallback engine; see §5a.)
 
 - Engine selection happens at `PlaybackInfo` time, derived from MediaStream metadata — **not** on playback failure.
+- Offline playback has no `PlaybackInfo` call to derive from; engine selection there is driven by the download's recorded container and quality tier (§5d).
 - AVPlayer gets: SharePlay coordination, AirPlay, PiP, native Dolby Vision, Now Playing integration.
 - Fallback engine costs manual AirPlay / PiP / Now Playing work, and is invoked far less often than originally scoped.
 
@@ -281,6 +282,25 @@ The real tradeoff is therefore **lossless channels vs. Atmos objects**, not loss
 **Also verify:** tvOS 26 was announced at WWDC 2025 with audio passthrough support. Contemporary community reading was that it covers lossy Atmos only, not TrueHD or DTS:X — but that was beta-period speculation and tvOS 26 has since shipped. Check current Apple documentation.
 
 ---
+
+### 5d. Offline playback engine for "Original" downloads
+
+**Decision: offline playback of an "Original" download uses the fallback engine (VLCKit / MPVKit), regardless of its audio and subtitle formats.**
+
+The problem this resolves: an "Original" download is a byte-for-byte copy via `GET /Items/{id}/Download` (§3a), so what lands on device is a Matroska `.mkv`. **AVPlayer cannot open Matroska.** Online this never surfaces, because Jellyfin remuxes MKV to fMP4 on the fly at near-zero cost (§5b). Offline there is no server to do that.
+
+Alternatives rejected:
+
+| Option | Why not |
+|---|---|
+| Drop "Original" from the download quality picker | Removes the single most valuable offline case — keeping the untouched remux on an iPad. |
+| Remux MKV → fMP4 on device at download time | Preserves AVPlayer and everything that comes with it, but needs an on-device remuxer plus transient disk headroom on a 60 GB file. Most engineering by a wide margin, for a benefit that only applies offline. |
+
+**Accepted losses.** For offline originals specifically: no native Dolby Vision through AVPlayer, no AirPlay, no PiP, and Now Playing must be wired by hand (which the fallback engine already requires — see §5b). This widens the fallback engine's remit beyond the lossless-audio-and-PGS scope set above; the engine ships either way, so the cost is scope, not a new dependency.
+
+**Reduced-bitrate downloads are unaffected.** They are produced by a server-side transcode (§3a), so their container and codecs are already whatever the client's profile asked for. Those play on AVPlayer offline.
+
+**Design implication:** the download record must persist enough metadata — container, video codec and DV profile, audio codecs, subtitle formats — to select the engine offline without contacting the server.
 
 ### 5c. Participant capability in shared sessions
 
@@ -358,6 +378,7 @@ State the actual delta, not "compatibility." Both profiles are resolved at that 
 | 8 | ~~Lossless channels vs. Atmos objects?~~ **DECIDED: user preference.** Neither dominates, so expose it as a setting rather than a fixed policy. See §5b. | Closed |
 | 9 | ~~Jellyfin server version?~~ **DECIDED: migrate to 12.0 — see §1a.** PR #16362 is only in 12.x; no 10.11.x backport exists. 12.0 is also the API surface the client will ship against. Residual: confirm whether 12.0 has gone stable before migrating. | Closed |
 | 10 | **How are media requests authenticated under 12.0?** If query-parameter `api_key` is rejected, HLS segment and image requests need the `Authorization` header, which AVPlayer does not attach natively — see §3b. Resolve before building the playback layer. | **Yes — blocks playback layer** |
+| 11 | ~~Which engine plays an "Original" download offline?~~ **DECIDED: the fallback engine — see §5d.** An Original download is a byte-for-byte `.mkv` and AVPlayer cannot open Matroska; offline there is no server to remux. Accepted losses: no native DV, AirPlay or PiP for offline originals. | Closed |
 
 ---
 
